@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Session context limit",
+    "description": "Sets a lower effective context window limit for the current session from the model menu. Automatic compaction keeps the default threshold formula with W replaced by this limit. Affects only the current session.",
+    "detail": "docs/DETAIL.md"
+  }
+}

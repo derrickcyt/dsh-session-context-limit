@@ -1,0 +1,3 @@
+- insert:
+    - id: session-context-limit
+      name: 'dsh-session-context-limit'

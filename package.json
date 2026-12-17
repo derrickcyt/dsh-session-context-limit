@@ -1,0 +1,57 @@
+{
+  "name": "dsh-session-context-limit",
+  "version": "1.0.0",
+  "description": "Per-session effective context limit for the Web model menu; compaction keeps using the default threshold formula.",
+  "type": "module",
+  "license": "MIT",
+  "author": {
+    "name": "Bradley Chen",
+    "url": "https://github.com/BradleyChen"
+  },
+  "homepage": "https://github.com/BradleyChen/dsh-session-context-limit#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/BradleyChen/dsh-session-context-limit.git"
+  },
+  "bugs": {
+    "url": "https://github.com/BradleyChen/dsh-session-context-limit/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "context-window",
+    "compaction",
+    "session"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.5"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-model-selection"
+      ]
+    }
+  }
+}
