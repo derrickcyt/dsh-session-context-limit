@@ -6,6 +6,37 @@ menu, and optionally declare model-default capabilities. Automatic compaction
 keeps using the default trigger formula — only the window `W` is replaced by
 the session limit.
 
+## Highlights
+
+- **One control for two coupled limits.** Pick a context ceiling and a
+  single-request output cap together in the model menu. Every save revalidates
+  the other value, because a larger output reservation can consume the pressure
+  budget the context limit needs for compaction.
+- **Uses the active compressor's own rules.** Instead of inventing a threshold,
+  the plugin keeps the shipped formula
+  `floor(min(W' × thresholdRatio, W' − O − headroomTokens))` and substitutes the
+  session's effective `W'`. Threshold and availability follow the routed model
+  and the active compaction policy.
+- **Defaults stay separate from native model capacity.** `defaultContextLimit`
+  is only where **恢复默认** returns; `contextWindow` can only lower a model's
+  advertised ceiling. The bundled 600K default for
+  `deepseek-v4.1-flash-ioa` no longer hides its native 1M window, so 1M remains
+  an explicit selectable limit.
+- **Tells you what to do when the new limit is below current usage.** The menu
+  shows current tokens and the compaction threshold. An idle session offers
+  **立即压缩**; a running session is told that the next send compacts before the
+  request; with automatic compaction off it asks for a manual `/compact`.
+- **Persistent per-session settings.** Values live outside the session log and
+  survive restarts without affecting other sessions; other displays that read
+  `request/context.contextWindow` see the same effective window.
+- **Model defaults are configurable.** `modelDefaults` can set a default session
+  ceiling, a default output cap, or lower a model's native window. Models without
+  an entry keep their adapter values.
+
+The bundled example is `tencent-intranet/deepseek-v4.1-flash-ioa`: a 600,000
+default session limit and a 128,000 default output, with the native 1,000,000
+window still available.
+
 ## Features
 
 - Adds **本次会话上下文上限** (300K / 600K / 1M / custom) and **本次会话输出上限**
