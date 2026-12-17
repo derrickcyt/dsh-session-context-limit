@@ -273,15 +273,29 @@ export async function apply(ctx) {
     const spec = computeThreshold(policy, effectiveWindow, reservedOutput)
     const totalTokens = measureTokens(session, header, info)
     const minimumLimit = minimumFeasibleWindow(policy, reservedOutput, modelWindow)
+    // A live session whose used context already exceeds the newly selected
+    // window cannot apply it until history is compacted: the next request
+    // would otherwise be sent with a body larger than the selected window.
+    // The pre-step hook compacts to the new default-formula threshold before
+    // that request, so report the condition both for the saved limit and for
+    // the limit being previewed by the menu.
+    const needsCompression = limit !== undefined
+      && totalTokens !== undefined
+      && limit < modelWindow
+      && !limitInvalid
+      && totalTokens > limit
     return {
       modelWindow,
       effectiveWindow,
       reservedOutput,
       limit,
-      ...(limitInvalid ? { limitInvalid: true } : {}),
+      limitInvalid,
       hasEngine: engine !== undefined,
-      ...(minimumLimit === undefined ? {} : { minimumLimit }),
-      ...(totalTokens === undefined ? {} : { totalTokens }),
+      autoCompaction: engine?.config?.auto !== false,
+      agentStatus: agent.status,
+      minimumLimit,
+      totalTokens,
+      needsCompression,
       ...spec,
     }
   }

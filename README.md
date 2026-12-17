@@ -21,6 +21,11 @@ session limit.
   `retainTokens` (including `modelPolicies` overrides) are read from the
   active compaction backend.
 - Shows the effective window, trigger threshold, and current token usage.
+- If a chosen limit is lower than the current context usage, the menu warns
+  that compression must happen first: an idle session offers **立即压缩**
+  (runs the shipped `/compact`), and a running session says the next send
+  compacts automatically before the request; with automatic compaction off
+  it asks for a manual `/compact`.
 - Rejects limits at or above the model window and limits too low for the
   default formula; reports the smallest workable limit for the active model.
 - When a workable limit is set, the session's `request/context.contextWindow`

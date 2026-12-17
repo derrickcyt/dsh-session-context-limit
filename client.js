@@ -12,6 +12,8 @@ window.__ModuleLoader__.load({
     const { useState, useEffect, useCallback } = React
 
     const API = 'api/session-context-limit'
+    /** Bound remote command runner, when the Web client exposes one. */
+    let commands = null
     const PRESETS = [
       { value: 300000, label: '300K', name: '300,000 tokens' },
       { value: 600000, label: '600K', name: '600,000 tokens' },
@@ -57,6 +59,11 @@ window.__ModuleLoader__.load({
       const [minimumLimit, setMinimumLimit] = useState(null)
       const [limitInvalid, setLimitInvalid] = useState(false)
       const [totalTokens, setTotalTokens] = useState(null)
+      const [needsCompression, setNeedsCompression] = useState(false)
+      const [agentStatus, setAgentStatus] = useState(null)
+      const [autoCompaction, setAutoCompaction] = useState(true)
+      const [hasEngine, setHasEngine] = useState(true)
+      const [compacting, setCompacting] = useState(false)
       const [pending, setPending] = useState(false)
       const [message, setMessage] = useState('')
       const [customOpen, setCustomOpen] = useState(false)
@@ -69,6 +76,10 @@ window.__ModuleLoader__.load({
         setMinimumLimit(Number.isInteger(info.minimumLimit) ? info.minimumLimit : null)
         setLimitInvalid(info.limitInvalid === true)
         setTotalTokens(Number.isInteger(info.totalTokens) ? info.totalTokens : null)
+        setNeedsCompression(info.needsCompression === true)
+        setAgentStatus(typeof info.agentStatus === 'string' ? info.agentStatus : null)
+        setAutoCompaction(info.autoCompaction !== false)
+        setHasEngine(info.hasEngine !== false)
         setValue(Number.isInteger(info.limit) ? String(info.limit) : '')
       }, [])
 
@@ -81,6 +92,36 @@ window.__ModuleLoader__.load({
         })
         return () => { alive = false }
       }, [sessionId, applyInfo])
+
+      const refresh = useCallback(() => readLimit(sessionId).then(applyInfo), [sessionId, applyInfo])
+
+      const compact = async () => {
+        if (compacting || locked) return
+        if (commands === null) {
+          setMessage('当前界面不支持一键压缩，请打开输入框输入 /compact 触发压缩')
+          return
+        }
+        setCompacting(true)
+        setMessage('')
+        try {
+          const result = await commands.execute(sessionId, '/compact', [])
+          if (!result?.ok) {
+            reportFailure(`压缩失败：${result?.error?.message ?? '未知错误'}`)
+            return
+          }
+          const outcome = result.value?.result
+          if (outcome?.kind === 'error') {
+            reportFailure(outcome.text || '压缩失败')
+            return
+          }
+          setMessage(outcome?.text ? `已压缩：${outcome.text}` : '压缩完成，可使用所选上限')
+        } catch (error) {
+          reportFailure(error instanceof Error ? error.message : String(error))
+        } finally {
+          setCompacting(false)
+          refresh().catch(() => {})
+        }
+      }
 
       const blocked = pending || locked
       const save = () => {
@@ -99,7 +140,9 @@ window.__ModuleLoader__.load({
         setMessage('')
         writeLimit(sessionId, limit).then((info) => {
           applyInfo(info)
-          setMessage('已保存，本轮下一次请求前生效')
+          setMessage(info.needsCompression === true
+            ? '已保存所选上限；需先压缩，见下方提示'
+            : '已保存，本轮下一次请求前生效')
           setCustomOpen(false)
         }, (error) => {
           reportFailure(error instanceof Error ? error.message : String(error))
@@ -114,7 +157,11 @@ window.__ModuleLoader__.load({
         setMessage('')
         writeLimit(sessionId, limit === modelWindow ? null : limit).then((info) => {
           applyInfo(info)
-          setMessage(limit === modelWindow ? '已恢复为模型默认窗口' : `已设为 ${preset.name}，本轮下一次请求前生效`)
+          setMessage(limit === modelWindow
+            ? '已恢复为模型默认窗口'
+            : info.needsCompression === true
+              ? `已设为 ${preset.name}；需先压缩，见下方提示`
+              : `已设为 ${preset.name}，本轮下一次请求前生效`)
           setCustomOpen(false)
         }, (error) => {
           reportFailure(error instanceof Error ? error.message : String(error))
@@ -328,6 +375,34 @@ window.__ModuleLoader__.load({
               + (minimumLimit === null ? '' : `；最小可用值 ${formatTokens(minimumLimit)}`)))
           : null,
 
+        needsCompression
+          ? h('div', { role: 'alert', style: { ...warningStyle, flexDirection: 'column', gap: 6 } },
+            h('span', { style: { fontWeight: 500 } },
+              '所选上限低于当前上下文用量，需先触发压缩'),
+            h('span', null,
+              !hasEngine || !autoCompaction
+                ? '当前会话未启用自动压缩：请先手动执行 /compact 压缩历史，再按所选上限继续。'
+                : agentStatus === 'running'
+                  ? '当前会话正在运行：发送下一条消息前会自动压缩；也可在会话空闲后输入 /compact 立即压缩。'
+                  : '发送下一条消息前会自动压缩；也可以现在压缩历史，然后按所选上限继续。'),
+            agentStatus === 'running' || !hasEngine || !autoCompaction
+              ? null
+              : h('button', {
+                type: 'button', disabled: locked,
+                'aria-busy': compacting,
+                style: {
+                  alignSelf: 'flex-start', height: 24, padding: '0 9px',
+                  border: '1px solid var(--dsw-alias-border-l2, currentColor)',
+                  borderRadius: 'var(--dsw-radius-sm, 4px)',
+                  background: 'transparent', color: 'inherit',
+                  font: 'inherit', fontSize: 11, lineHeight: '20px',
+                  cursor: locked ? 'default' : 'pointer', opacity: compacting ? 0.6 : 1,
+                },
+                onClick: (event) => { event.stopPropagation(); compact() },
+              }, compacting ? '压缩中…' : '立即压缩'),
+          )
+          : null,
+
         message === ''
           ? null
           : h('div', { style: { ...hintStyle, display: 'flex', alignItems: 'center', gap: 6 } },
@@ -340,8 +415,10 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots'],
+      inject: ['slots', 'remote', 'remote.commands'],
       apply(ctx) {
+        commands = ctx.remote?.commands ?? null
+        ctx.effect(() => () => { commands = null }, 'session-context-limit: commands')
         ctx.slots.inject('conversation.input.model.options', () => ctx.slots.register({
           name: 'conversation.input.model.options', id: 'session-context-limit', order: 90,
         }, SessionContextLimit))

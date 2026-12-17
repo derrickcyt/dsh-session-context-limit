@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-context-limit",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Per-session effective context limit for the Web model menu; compaction keeps using the default threshold formula.",
   "type": "module",
   "license": "MIT",
@@ -50,7 +50,8 @@
       "platform": "web",
       "immediately": true,
       "inject": [
-        "@deepseek-ai/dsh-client-ui-model-selection"
+        "@deepseek-ai/dsh-client-ui-model-selection",
+        "@deepseek-ai/dsh-api-remotes"
       ]
     }
   }
