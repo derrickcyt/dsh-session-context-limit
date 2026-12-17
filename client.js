@@ -58,6 +58,7 @@ window.__ModuleLoader__.load({
       const [value, setValue] = useState('')
       const [current, setCurrent] = useState(null)
       const [modelWindow, setModelWindow] = useState(null)
+      const [defaultLimit, setDefaultLimit] = useState(null)
       const [effectiveWindow, setEffectiveWindow] = useState(null)
       const [thresholdTokens, setThresholdTokens] = useState(null)
       const [minimumLimit, setMinimumLimit] = useState(null)
@@ -84,6 +85,7 @@ window.__ModuleLoader__.load({
         setReservedOutput(Number.isInteger(info.reservedOutput) ? info.reservedOutput : null)
         setOutputValue(Number.isInteger(info.outputLimit) ? String(info.outputLimit) : '')
         setModelWindow(Number.isInteger(info.modelWindow) ? info.modelWindow : null)
+        setDefaultLimit(Number.isInteger(info.defaultLimit) ? info.defaultLimit : null)
         setEffectiveWindow(Number.isInteger(info.effectiveWindow) ? info.effectiveWindow : null)
         setThresholdTokens(Number.isInteger(info.thresholdTokens) ? info.thresholdTokens : null)
         setMinimumLimit(Number.isInteger(info.minimumLimit) ? info.minimumLimit : null)
@@ -164,14 +166,16 @@ window.__ModuleLoader__.load({
 
       const applyPreset = (preset) => {
         if (blocked) return
-        // 1M equals the model window and therefore clears the override.
-        const limit = preset.value
+        // Clearing restores the published default window, which may be lower
+        // than the model's native window. Equal-to-default is therefore a
+        // clear, while 1M on a 1M model stays an explicit full-window choice.
+        const isDefault = defaultLimit !== null && preset.value === defaultLimit
         setPending(true)
         setMessage('')
-        writeLimit(sessionId, { limit: limit === modelWindow ? null : limit }).then((info) => {
+        writeLimit(sessionId, { limit: isDefault ? null : preset.value }).then((info) => {
           applyInfo(info)
-          setMessage(limit === modelWindow
-            ? '已恢复为模型默认窗口'
+          setMessage(isDefault
+            ? `已恢复为默认上下文窗口（${formatTokens(preset.value)}）`
             : info.needsCompression === true
               ? `已设为 ${preset.name}；需先压缩，见下方提示`
               : `已设为 ${preset.name}，本轮下一次请求前生效`)
@@ -187,7 +191,7 @@ window.__ModuleLoader__.load({
         setMessage('')
         writeLimit(sessionId, { limit: null }).then((info) => {
           applyInfo(info)
-          setMessage('已恢复为模型默认窗口')
+          setMessage('已恢复为默认上下文窗口')
         }, (error) => {
           reportFailure(error instanceof Error ? error.message : String(error))
         }).finally(() => { setPending(false) })
@@ -311,7 +315,7 @@ window.__ModuleLoader__.load({
       }
       const messageStyle = { ...captionStyle, paddingLeft: 2 }
 
-      const selectedPresetValue = current ?? (modelWindow ?? null)
+      const selectedPresetValue = current ?? (defaultLimit ?? modelWindow ?? null)
       const isCustomValue = current !== null && !PRESETS.some(p => p.value === current)
       const customSelected = customOpen || isCustomValue
 
@@ -362,7 +366,7 @@ window.__ModuleLoader__.load({
             ? null
             : h('button', {
               type: 'button', disabled: locked, style: resetButtonStyle,
-              title: '恢复为模型默认上下文窗口',
+              title: '恢复为默认上下文窗口',
               onClick: (event) => { event.stopPropagation(); clear() },
             }, '恢复默认'),
         ),
@@ -526,7 +530,7 @@ window.__ModuleLoader__.load({
         limitInvalid
           ? h('div', { role: 'alert', style: warningStyle },
             h('span', null,
-              '此上限暂不可用，仍按模型默认窗口运行'
+              '此上限暂不可用，仍按默认窗口运行'
               + (minimumLimit === null ? '' : `；最小可用值 ${formatTokens(minimumLimit)}`)))
           : null,
 

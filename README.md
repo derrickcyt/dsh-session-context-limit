@@ -11,11 +11,13 @@ the session limit.
 - Adds **本次会话上下文上限** (300K / 600K / 1M / custom) and **本次会话输出上限**
   (128K / 256K / custom) rows to the model/reasoning menu of the Web composer.
   Context presets the active model cannot use are disabled with the reason.
-- The bundled configuration declares the default capability of
-  `tencent-intranet/deepseek-v4.1-flash-ioa` as a 600,000-token context window
-  with a 128,000-token default output limit. Model defaults come from this
-  plugin's `modelDefaults` configuration; other models keep their adapter
-  values. Per-session output choices override the default for that session.
+- The bundled configuration declares a default session context limit of
+  600,000 tokens and a default output limit of 128,000 tokens for
+  `tencent-intranet/deepseek-v4.1-flash-ioa`, while leaving the model's native
+  1,000,000-token context window intact. A default session limit never raises
+  or lowers the advertised model capability; 1M therefore remains selectable and
+  is stored as an explicit session limit. Other models keep their adapter
+  values. Per-session choices override the defaults.
 - Per-session and persistent: both settings are stored outside the session log
   and survive restarts; other sessions keep the model defaults.
 - Keeps the shipped compaction threshold formula:
@@ -33,12 +35,14 @@ the session limit.
   (runs the shipped `/compact`), and a running session says the next send
   compacts automatically before the request; with automatic compaction off
   it asks for a manual `/compact`.
-- Rejects limits at or above the model window and limits too low for the
-  default formula; reports the smallest workable limit for the active model.
+- Accepts limits up to the model's native window (the native window itself is a
+  valid explicit choice) and rejects limits above it or too low for the default
+  formula; reports the smallest workable limit for the active model.
 - When a workable limit is set, the session's `request/context.contextWindow`
   is lowered accordingly, so context-usage displays in other plugins also show
   the effective window.
-- Clearing a value restores the model's default window or default output.
+- Clearing a value restores the configured default session limit (600,000 for
+  the bundled model) or the model's default output.
 - The output limit is applied to every prepared request for that session, so it
   also determines the output reservation used by the default compaction formula.
   A context limit that is valid under the default output may be rejected when a
@@ -75,7 +79,7 @@ Restart `dsh web` after installing if the plugin list requires it.
     modelDefaults:
       - provider: tencent-intranet
         model: deepseek-v4.1-flash-ioa
-        contextWindow: 600000
+        defaultContextLimit: 600000
         outputLimit: 128000
 ```
 
@@ -88,6 +92,7 @@ the default compaction formula.
 
 - DSH `>= 0.2.2-rc.5`
 - `v1.2.1` declares the host plugin's required services (`storageDomain`, `connection`, `llm`, `agents`, `tokenMeter`) so DSH waits for them before activating the HTTP settings route.
+- `v1.2.2` separates a model's native capability (`contextWindow`) from the configured default session limit (`defaultContextLimit`). The bundled 600K default no longer hides the model's native 1M window, so the 1M preset is selectable again.
 - Web surface only (`dsh.bundle.patch` + client module)
 
 ## License

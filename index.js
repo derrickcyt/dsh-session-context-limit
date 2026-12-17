@@ -205,12 +205,40 @@ export async function apply(ctx, config) {
       if (typeof entry.provider !== 'string' || typeof entry.model !== 'string') continue
       const override = {}
       if (Number.isInteger(entry.contextWindow) && entry.contextWindow > 0) override.contextWindow = entry.contextWindow
+      if (Number.isInteger(entry.defaultContextLimit) && entry.defaultContextLimit > 0) override.defaultContextLimit = entry.defaultContextLimit
       if (Number.isInteger(entry.outputLimit) && entry.outputLimit > 0) override.outputLimit = entry.outputLimit
       if (Object.keys(override).length > 0) modelOverrides.set(`${entry.provider}\u0000${entry.model}`, override)
     }
   }
   rememberModelOverrides(config)
   const readModelOverride = (provider, model) => modelOverrides.get(`${provider}\u0000${model}`)
+
+  /** Capability defaults only declare (never raise) the model's native window. */
+  const declaredModelWindow = (provider, model, info) => {
+    const override = readModelOverride(provider, model)
+    const currentWindow = info?.context?.contextWindow
+    if (override?.contextWindow === undefined) return currentWindow
+    return Number.isInteger(currentWindow)
+      ? Math.min(currentWindow, override.contextWindow)
+      : override.contextWindow
+  }
+
+  /**
+   * Configured default per-session context limit, if one applies below the
+   * declared model window. A default equal to or above the model window is
+   * meaningless as an override and is ignored.
+   */
+  const configuredDefaultLimit = (provider, model, info) => {
+    const override = readModelOverride(provider, model)
+    const window = declaredModelWindow(provider, model, info)
+    const value = override?.defaultContextLimit
+    return Number.isInteger(value) && Number.isInteger(window) && value < window ? value : undefined
+  }
+
+  /** Default context limit for display: configured default, else model window. */
+  const defaultContextLimitFor = (provider, model, info) => (
+    configuredDefaultLimit(provider, model, info) ?? declaredModelWindow(provider, model, info)
+  )
 
   /**
    * Resolve the output reservation for a session. An explicit per-session cap
@@ -307,22 +335,34 @@ export async function apply(ctx, config) {
     const info = await services.llm?.resolveModelInfo(target.provider, target.model, signal)
     const modelWindow = info?.context?.contextWindow
     if (!Number.isInteger(modelWindow) || modelWindow <= 0) return {}
+    const defaultContextLimit = defaultContextLimitFor(target.provider, target.model, info)
+    const configuredDefault = configuredDefaultLimit(target.provider, target.model, info)
     const limit = limitOf(session.id)
     const reservedOutput = outputLimitFor(agent, header, info) ?? 0
-    // A stored limit only takes effect when the default formula can still form
-    // a pressure threshold above the retention target for this routed model.
-    // Otherwise ignore it and keep the model window, while reporting why.
+    // An explicit session limit (or an advertised default) takes effect only
+    // when the default formula can still form a pressure threshold above the
+    // retention target. Explicit 1M on a 1M model is allowed and means "use the
+    // model's full native window", distinct from clearing back to the default.
+    // When an explicit limit is invalid, fall back to the configured default
+    // when it is workable, so "仍按默认窗口运行" names the real fallback.
     let effectiveWindow = modelWindow
+    if (configuredDefault !== undefined) {
+      const fallback = computeThreshold(policy, configuredDefault, reservedOutput)
+      if (fallback !== undefined && fallback.retainTokens < fallback.thresholdTokens) {
+        effectiveWindow = configuredDefault
+      }
+    }
     let limitInvalid = false
-    if (limit !== undefined) {
-      if (limit >= modelWindow) {
+    const selectedLimit = limit ?? configuredDefault
+    if (selectedLimit !== undefined) {
+      if (limit !== undefined && limit > modelWindow) {
         limitInvalid = true
       } else {
-        const candidate = computeThreshold(policy, limit, reservedOutput)
+        const candidate = computeThreshold(policy, selectedLimit, reservedOutput)
         if (candidate === undefined || candidate.retainTokens >= candidate.thresholdTokens) {
           limitInvalid = true
         } else {
-          effectiveWindow = limit
+          effectiveWindow = selectedLimit
         }
       }
     }
@@ -335,13 +375,15 @@ export async function apply(ctx, config) {
     // The pre-step hook compacts to the new default-formula threshold before
     // that request, so report the condition both for the saved limit and for
     // the limit being previewed by the menu.
-    const needsCompression = limit !== undefined
+    const needsCompression = selectedLimit !== undefined
       && totalTokens !== undefined
-      && limit < modelWindow
+      && selectedLimit < modelWindow
       && !limitInvalid
-      && totalTokens > limit
+      && totalTokens > selectedLimit
     return {
       modelWindow,
+      defaultLimit: defaultContextLimit,
+      configuredDefaultLimit: configuredDefault ?? null,
       effectiveWindow,
       reservedOutput,
       defaultOutputLimit: info?.defaultMaxTokens,
@@ -359,15 +401,15 @@ export async function apply(ctx, config) {
 
   /** Trigger the default-formula compaction for a session limit override. */
   const compactForLimit = async (agent, signal) => {
-    const limit = limitOf(agent.session.id)
-    if (limit === undefined) return
     const session = agent.session
     const header = session.requestHeader()
     if (header === undefined) return
     const target = { provider: header.config.provider, model: header.config.model }
     const engine = engineFor(agent)
     if (engine === undefined || typeof engine.compactRegion !== 'function') {
-      ctx.logger.warn('session-context-limit: no compaction engine available for this session; limit ignored')
+      if (limitOf(agent.session.id) !== undefined) {
+        ctx.logger.warn('session-context-limit: no compaction engine available for this session; limit ignored')
+      }
       return
     }
     if (engine.config?.auto === false) return
@@ -375,6 +417,9 @@ export async function apply(ctx, config) {
     const info = await services.llm.resolveModelInfo(target.provider, target.model, signal)
     const modelWindow = info?.context?.contextWindow
     if (!Number.isInteger(modelWindow) || modelWindow <= 0) return
+    const limit = limitOf(agent.session.id)
+      ?? configuredDefaultLimit(target.provider, target.model, info)
+    if (limit === undefined) return
     const effectiveWindow = Math.min(modelWindow, limit)
     const reservedOutput = outputLimitFor(agent, header, info) ?? 0
     const spec = computeThreshold(policy, effectiveWindow, reservedOutput)
@@ -439,8 +484,9 @@ export async function apply(ctx, config) {
     const entry = readModelOverride(provider, model)
     if (entry === undefined) return undefined
     const contextWindow = entry.contextWindow
+    const defaultContextLimit = entry.defaultContextLimit
     const defaultMaxTokens = entry.outputLimit
-    return { contextWindow, defaultMaxTokens }
+    return { contextWindow, defaultContextLimit, defaultMaxTokens }
   }
   if (llm !== undefined) {
     const wrap = (name, make) => {
@@ -529,8 +575,14 @@ export async function apply(ctx, config) {
       // formula still leaves a pressure threshold above the retention target.
       try {
         const agent = services.agents?.currentInitiator?.()
-        const limit = agent === undefined ? undefined : limitOf(agent.session.id)
-        if (agent !== undefined && limit !== undefined && Number.isInteger(window) && window > limit) {
+        const explicitLimit = agent === undefined ? undefined : limitOf(agent.session.id)
+        const configuredLimit = override?.defaultContextLimit !== undefined
+          && Number.isInteger(window)
+          && override.defaultContextLimit < window
+          ? override.defaultContextLimit
+          : undefined
+        const limit = explicitLimit ?? configuredLimit
+        if (limit !== undefined && Number.isInteger(window) && window >= limit) {
           const engine = engineFor(agent)
           const policy = resolvePolicy(engine?.config ?? {}, {
             provider: prepared?.config?.provider ?? config.provider,
@@ -688,8 +740,8 @@ export async function apply(ctx, config) {
     const { header, target } = resolved
     const info = await services.llm.resolveModelInfo(target.provider, target.model)
     const modelWindow = info?.context?.contextWindow
-    if (Number.isInteger(modelWindow) && rawLimit >= modelWindow) {
-      return `limit must be lower than the model window (${modelWindow})`
+    if (Number.isInteger(modelWindow) && rawLimit > modelWindow) {
+      return `limit must not exceed the model window (${modelWindow})`
     }
     const engine = engineFor(agent)
     const policy = resolvePolicy(engine?.config ?? {}, target)

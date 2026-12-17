@@ -5,5 +5,5 @@
         modelDefaults:
           - provider: tencent-intranet
             model: deepseek-v4.1-flash-ioa
-            contextWindow: 600000
+            defaultContextLimit: 600000
             outputLimit: 128000
