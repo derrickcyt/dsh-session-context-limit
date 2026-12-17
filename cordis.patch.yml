@@ -1,3 +1,9 @@
 - insert:
     - id: session-context-limit
       name: 'dsh-session-context-limit'
+      config:
+        modelDefaults:
+          - provider: tencent-intranet
+            model: deepseek-v4.1-flash-ioa
+            contextWindow: 600000
+            outputLimit: 128000

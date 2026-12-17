@@ -1,7 +1,7 @@
 {
   "name": "dsh-session-context-limit",
-  "version": "1.1.2",
-  "description": "Per-session effective context limit for the Web model menu; compaction keeps using the default threshold formula.",
+  "version": "1.2.0",
+  "description": "Per-session context and output limits for the DSH Web model menu, with optional per-model capability defaults.",
   "type": "module",
   "license": "MIT",
   "author": {

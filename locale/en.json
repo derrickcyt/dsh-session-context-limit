@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Session context limit",
-    "description": "Sets a lower effective context window limit for the current session from the model menu. Automatic compaction keeps the default threshold formula with W replaced by this limit. Affects only the current session.",
+    "title": "Session context and output limits",
+    "description": "Sets a lower effective context window and an output-token cap for the current session from the model menu. Automatic compaction keeps the default threshold formula. The plugin can also declare per-model default context and output capabilities. Per-session settings persist.",
     "detail": "docs/DETAIL.md"
   }
 }

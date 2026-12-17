@@ -1,12 +1,15 @@
 /**
- * Per-session effective context limit for DeepSeek Harness (Web).
+ * Per-session effective context limit and output-token cap for DeepSeek Harness (Web).
  *
  * Host half:
- * - persists each Session's effective context window limit in a storage domain
+ * - persists each Session's effective context window limit and output cap in a
+ *   storage domain
  * - exposes GET/POST /api/session-context-limit for the Web model menu control
- * - before each agent step, when a limit is set, recomputes the shipped
+ * - before each agent step, when a context limit is set, recomputes the shipped
  *   compaction threshold formula with W replaced by min(model window, limit)
  *   and compacts through the session's own compaction engine if needed
+ * - applies the session's output cap to each prepared request (and therefore
+ *   to the request header consumed by built-in compaction on the next step)
  *
  * The default threshold formula is read from the active compaction engine's
  * resolved config: floor(min(W * thresholdRatio, W - O - headroomTokens)),
@@ -21,17 +24,25 @@ const DEFAULT_THRESHOLD_RATIO = 0.8
 const DEFAULT_HEADROOM_TOKENS = 65536
 const DEFAULT_RETAIN_RATIO = 0.16
 
-/** Validate one stored limit record. */
+/** Validate one stored limit record. Both controls are optional and independent. */
 const limitSchema = {
   parse(value) {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
       throw new Error('session-context-limit record must be an object')
     }
-    const limit = value.limit
-    if (!Number.isInteger(limit) || limit <= 0) {
-      throw new Error('session-context-limit record limit must be a positive integer')
+    const record = {}
+    for (const field of ['limit', 'outputLimit']) {
+      const candidate = value[field]
+      if (candidate === undefined) continue
+      if (!Number.isInteger(candidate) || candidate <= 0) {
+        throw new Error(`session-context-limit record ${field} must be a positive integer`)
+      }
+      record[field] = candidate
     }
-    return { limit }
+    if (record.limit === undefined && record.outputLimit === undefined) {
+      throw new Error('session-context-limit record needs limit or outputLimit')
+    }
+    return record
   },
 }
 
@@ -159,7 +170,7 @@ function selectCompactableRange(session, measurement, retainTokens) {
  * Host plugin entry.
  * @param ctx Host context.
  */
-export async function apply(ctx) {
+export async function apply(ctx, config) {
   const services = {
     connection: ctx.get('connection'),
     storageDomain: ctx.get('storageDomain'),
@@ -177,10 +188,55 @@ export async function apply(ctx) {
   ctx.effect(() => () => domain.close(), 'session-context-limit: domain close')
   const limits = domain.table('limits')
 
-  /** Read the current session's limit, one limit record or undefined. */
-  const limitOf = (sessionId) => {
-    const record = limits.get(sessionId)
-    return record?.limit
+  /** Read the current session's control record, or undefined. */
+  const recordOf = (sessionId) => limits.get(sessionId)
+  const limitOf = (sessionId) => recordOf(sessionId)?.limit
+  const outputLimitOf = (sessionId) => recordOf(sessionId)?.outputLimit
+
+  /** Model capability defaults owned by this plugin's configuration. */
+  const modelOverrides = new Map()
+  const rememberModelOverrides = (config) => {
+    modelOverrides.clear()
+    for (const entry of Array.isArray(config?.modelDefaults) ? config.modelDefaults : []) {
+      if (entry === null || typeof entry !== 'object') continue
+      if (typeof entry.provider !== 'string' || typeof entry.model !== 'string') continue
+      const override = {}
+      if (Number.isInteger(entry.contextWindow) && entry.contextWindow > 0) override.contextWindow = entry.contextWindow
+      if (Number.isInteger(entry.outputLimit) && entry.outputLimit > 0) override.outputLimit = entry.outputLimit
+      if (Object.keys(override).length > 0) modelOverrides.set(`${entry.provider}\u0000${entry.model}`, override)
+    }
+  }
+  rememberModelOverrides(config)
+  const readModelOverride = (provider, model) => modelOverrides.get(`${provider}\u0000${model}`)
+
+  /**
+   * Resolve the output reservation for a session. An explicit per-session cap
+   * wins; otherwise use the request header, then the model's effective default.
+   * A session cap is also applied to request preparation, so this value matches
+   * what the next request will carry.
+   */
+  const effectiveOutputFor = (target, header, info, options) => {
+    const override = readModelOverride(target.provider, target.model)
+    const headerValue = header?.config.maxTokens
+    // Explicit controls outrank a capability default: a non-default request
+    // header and an agent's configured maxTokens are caller decisions. A header
+    // marked adapter-derived was merely the default in force when that request
+    // ran, so a newly declared model default supersedes it.
+    const explicitHeader = headerValue !== undefined && header?.adapterDefaults?.maxTokens !== true
+    if (explicitHeader) return headerValue
+    if (options?.maxTokens !== undefined) return options.maxTokens
+    if (override?.outputLimit !== undefined) return override.outputLimit
+    return info?.defaultMaxTokens
+  }
+
+  const outputLimitFor = (agent, header, info) => {
+    const explicit = outputLimitOf(agent.session.id)
+    if (explicit !== undefined) return explicit
+    const target = {
+      provider: info?.provider ?? header?.config.provider,
+      model: info?.id ?? header?.config.model,
+    }
+    return effectiveOutputFor(target, header, info, agent.options)
   }
 
   /** Resolve the session's compaction engine (preset-scoped on Web) and host fallbacks. */
@@ -249,10 +305,7 @@ export async function apply(ctx) {
     const modelWindow = info?.context?.contextWindow
     if (!Number.isInteger(modelWindow) || modelWindow <= 0) return {}
     const limit = limitOf(session.id)
-    const reservedOutput = header?.config.maxTokens
-      ?? agent.options?.maxTokens
-      ?? info?.defaultMaxTokens
-      ?? 0
+    const reservedOutput = outputLimitFor(agent, header, info) ?? 0
     // A stored limit only takes effect when the default formula can still form
     // a pressure threshold above the retention target for this routed model.
     // Otherwise ignore it and keep the model window, while reporting why.
@@ -288,6 +341,7 @@ export async function apply(ctx) {
       modelWindow,
       effectiveWindow,
       reservedOutput,
+      defaultOutputLimit: info?.defaultMaxTokens,
       limit,
       limitInvalid,
       hasEngine: engine !== undefined,
@@ -319,7 +373,7 @@ export async function apply(ctx) {
     const modelWindow = info?.context?.contextWindow
     if (!Number.isInteger(modelWindow) || modelWindow <= 0) return
     const effectiveWindow = Math.min(modelWindow, limit)
-    const reservedOutput = header.config.maxTokens ?? info.defaultMaxTokens ?? 0
+    const reservedOutput = outputLimitFor(agent, header, info) ?? 0
     const spec = computeThreshold(policy, effectiveWindow, reservedOutput)
     if (spec === undefined) return
     if (spec.retainTokens >= spec.thresholdTokens) return
@@ -359,23 +413,121 @@ export async function apply(ctx) {
     return next()
   }, { prepend: true })
 
-  // Report the limited window to the rest of the session pipeline. The agent
-  // loop logs `request/context.contextWindow` from prepareCall(), and display
-  // plugins (for example dsh-context) show that recorded window. prepareCall
-  // runs inside the agent's initiator scope, so the current session can be
-  // identified and only its resolved window is lowered. This changes metadata,
-  // never the routed model's configured window or the request itself.
+  // Per-session output cap: reapply it to every request proposal so later
+  // steps cannot fall back to a previous header's value or the adapter default.
+  // This is a request control only; the routed provider, model, and reasoning
+  // effort are left untouched.
+  ctx.on('agent/request', async ({ agent }, next) => {
+    const config = await next()
+    const outputLimit = outputLimitOf(agent.session.id)
+    if (outputLimit !== undefined) {
+      return config.maxTokens === outputLimit ? config : { ...config, maxTokens: outputLimit }
+    }
+    return config
+  }, { prepend: true })
+
+  // Model capability defaults declared by this plugin's config. They apply to
+  // exact provider/model routes and never change the routed model identity.
+  // All metadata readers and request preparation see the same defaults:
+  // resolveModelInfo() for the selector/compaction and prepareCall() for the
+  // actual request (maxTokens is only defaulted when the caller omitted it).
   const llm = services.llm
-  const originalPrepareCall = llm?.prepareCall
-  if (typeof originalPrepareCall === 'function') {
-    const wrappedPrepareCall = async function (config, signal, configure) {
-      const prepared = await originalPrepareCall.call(this, config, signal, configure)
+  const modelOverridesFor = (provider, model) => {
+    const entry = readModelOverride(provider, model)
+    if (entry === undefined) return undefined
+    const contextWindow = entry.contextWindow
+    const defaultMaxTokens = entry.outputLimit
+    return { contextWindow, defaultMaxTokens }
+  }
+  if (llm !== undefined) {
+    const wrap = (name, make) => {
+      const original = llm[name]
+      if (typeof original !== 'function') return
+      const wrapped = make(original)
+      try {
+        const previousDescriptor = Object.getOwnPropertyDescriptor(llm, name)
+        Object.defineProperty(llm, name, { value: wrapped, configurable: true, writable: true })
+        ctx.effect(() => () => {
+          try {
+            if (llm[name] !== wrapped) return
+            if (previousDescriptor === undefined) delete llm[name]
+            else Object.defineProperty(llm, name, previousDescriptor)
+          } catch {
+            // The service may already be disposed with the process.
+          }
+        }, `session-context-limit: ${name} capability defaults`)
+      } catch (error) {
+        ctx.logger.warn(`session-context-limit: could not override llm.${name}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    wrap('resolveModelInfo', (original) => async function (provider, model, signal) {
+      const info = await original.call(this, provider, model, signal)
+      const override = modelOverridesFor(provider, model)
+      if (override === undefined) return info
+      const currentWindow = info?.context?.contextWindow
+      const contextWindow = override.contextWindow === undefined
+        ? currentWindow
+        : Number.isInteger(currentWindow)
+          ? Math.min(currentWindow, override.contextWindow)
+          : override.contextWindow
+      return {
+        ...info,
+        ...contextWindow === undefined ? {} : { context: { ...info.context, contextWindow } },
+        ...override.defaultMaxTokens === undefined ? {} : { defaultMaxTokens: override.defaultMaxTokens },
+      }
+    })
+    wrap('resolveCallConfig', (original) => async function (config, signal) {
+      const override = config === null || typeof config !== 'object' ? undefined : modelOverridesFor(config.provider, config.model)
+      if (override === undefined || config.maxTokens !== undefined) return original.call(this, config, signal)
+      const base = await original.call(this, config, signal)
+      // Materialize this plugin's declared output default exactly as the
+      // adapter's own default would be resolved, while preserving validation
+      // of the rest of the call configuration.
+      if (override.defaultMaxTokens === undefined || base.maxTokens === config.maxTokens) return base
+      return { ...base, maxTokens: override.defaultMaxTokens }
+    })
+    wrap('prepareCall', (original) => async function (config, signal, configure) {
+      const override = config === null || typeof config !== 'object' ? undefined : modelOverridesFor(config.provider, config.model)
+      // True only when this wrapper materializes the declared model default,
+      // not when the caller or its configure callback selected an output.
+      let injectedModelDefault = false
+      // ConfigureCallback sees the overridden capability metadata, so it can
+      // still select target-aware controls. The declared output default is a
+      // real proposal control, so normal defaulting and validation still run.
+      const adjusted = override === undefined
+        ? configure
+        : (controls, info) => {
+          const currentWindow = info?.context?.contextWindow
+          const contextWindow = override.contextWindow === undefined
+            ? currentWindow
+            : Number.isInteger(currentWindow)
+              ? Math.min(currentWindow, override.contextWindow)
+              : override.contextWindow
+          const effectiveInfo = {
+            ...info,
+            ...contextWindow === undefined ? {} : { context: { ...info.context, contextWindow } },
+            ...override.defaultMaxTokens === undefined ? {} : { defaultMaxTokens: override.defaultMaxTokens },
+          }
+          const selected = typeof configure === 'function' ? configure(controls, effectiveInfo) : controls
+          if (override.defaultMaxTokens !== undefined && selected.maxTokens === undefined) {
+            injectedModelDefault = true
+            return { ...selected, maxTokens: override.defaultMaxTokens }
+          }
+          return selected
+        }
+      const prepared = await original.call(this, config, signal, adjusted)
+      // A model capability override may only lower a window. Keep lowering it
+      // for a per-session limit even when this model has no configured override.
+      let window = prepared?.context?.contextWindow
+      if (override?.contextWindow !== undefined && Number.isInteger(window) && override.contextWindow < window) {
+        window = override.contextWindow
+      }
+      // A per-session context limit only lowers the window when the default
+      // formula still leaves a pressure threshold above the retention target.
       try {
         const agent = services.agents?.currentInitiator?.()
         const limit = agent === undefined ? undefined : limitOf(agent.session.id)
-        const resolvedWindow = prepared?.context?.contextWindow
-        if (agent !== undefined && limit !== undefined
-          && Number.isInteger(resolvedWindow) && resolvedWindow > limit) {
+        if (agent !== undefined && limit !== undefined && Number.isInteger(window) && window > limit) {
           const engine = engineFor(agent)
           const policy = resolvePolicy(engine?.config ?? {}, {
             provider: prepared?.config?.provider ?? config.provider,
@@ -383,37 +535,42 @@ export async function apply(ctx) {
           })
           const reservedOutput = prepared?.config?.maxTokens ?? 0
           const spec = computeThreshold(policy, limit, reservedOutput)
-          if (spec !== undefined && spec.retainTokens < spec.thresholdTokens) {
-            return {
-              ...prepared,
-              context: { ...prepared.context, contextWindow: limit },
-            }
-          }
+          if (spec !== undefined && spec.retainTokens < spec.thresholdTokens) window = limit
         }
       } catch {
         // Display metadata only; never break request preparation.
       }
-      return prepared
-    }
-    try {
-      const previousDescriptor = Object.getOwnPropertyDescriptor(llm, 'prepareCall')
-      Object.defineProperty(llm, 'prepareCall', {
-        value: wrappedPrepareCall,
-        configurable: true,
-        writable: true,
-      })
-      ctx.effect(() => () => {
-        try {
-          if (llm.prepareCall !== wrappedPrepareCall) return
-          if (previousDescriptor === undefined) delete llm.prepareCall
-          else Object.defineProperty(llm, 'prepareCall', previousDescriptor)
-        } catch {
-          // The service may already be disposed with the process.
+      let result = prepared
+      if (window !== prepared?.context?.contextWindow && prepared?.context !== undefined) {
+        result = {
+          ...result,
+          context: { ...result.context, contextWindow: window },
         }
-      }, 'session-context-limit: prepareCall window')
-    } catch (error) {
-      ctx.logger.warn(`session-context-limit: could not expose the limited window to session metadata: ${error instanceof Error ? error.message : String(error)}`)
-    }
+      }
+      // Output controls owned by this plugin (a declared model default or a
+      // per-session cap) must not become sticky caller-explicit values. Without
+      // this marker the next request proposal preserves the materialized value
+      // forever, so clearing the session cap or changing the model default could
+      // not take effect. Marker only when the final value is exactly the one
+      // this plugin supplied; explicit caller and configure values stay
+      // explicit.
+      let sessionOutput
+      try {
+        const agent = services.agents?.currentInitiator?.()
+        if (agent !== undefined) sessionOutput = outputLimitOf(agent.session.id)
+      } catch {
+        // No initiator (or no readable store) means no session-owned output.
+      }
+      const pluginOwnsOutput = injectedModelDefault
+        || (sessionOutput !== undefined && prepared?.config?.maxTokens === sessionOutput)
+      if (pluginOwnsOutput && result?.adapterDefaults?.maxTokens !== true && result?.config?.maxTokens !== undefined) {
+        result = {
+          ...result,
+          adapterDefaults: { ...result.adapterDefaults, maxTokens: true },
+        }
+      }
+      return result
+    })
   }
 
   const connection = services.connection
@@ -436,77 +593,119 @@ export async function apply(ctx) {
       if (request.method === 'GET') {
         const sessionId = readSessionId(new URL(request.url).searchParams.get('sessionId'))
         if (sessionId === undefined) return json({ error: 'missing sessionId' }, 400)
-        const agent = agentOf(sessionId)
-        let details = {}
-        if (agent !== undefined) {
-          try {
-            details = await describe(agent)
-          } catch (error) {
-            ctx.logger.warn(`session-context-limit: describe failed: ${error instanceof Error ? error.message : String(error)}`)
-          }
-        }
-        return json({ sessionId, limit: limitOf(sessionId) ?? null, ...details })
+        return respondFor(sessionId)
       }
       const body = await readJson(request)
       const sessionId = readSessionId(body?.sessionId)
       if (sessionId === undefined) return json({ error: 'missing sessionId' }, 400)
-      const rawLimit = body?.limit
-      const respond = async () => {
-        const agent = agentOf(sessionId)
-        let details = {}
-        if (agent !== undefined) {
-          try {
-            details = await describe(agent)
-          } catch (error) {
-            ctx.logger.warn(`session-context-limit: describe after write failed: ${error instanceof Error ? error.message : String(error)}`)
+      const current = recordOf(sessionId) ?? {}
+      const next = { ...current }
+      let changed = false
+
+      if (body && Object.hasOwn(body, 'limit')) {
+        const rawLimit = body.limit
+        if (rawLimit === null) {
+          delete next.limit
+        } else {
+          if (!Number.isInteger(rawLimit) || rawLimit <= 0) {
+            return json({ error: 'limit must be a positive integer or null' }, 400)
           }
+          const validation = await validateLimit(sessionId, rawLimit)
+          if (validation !== undefined) return json({ error: validation }, 400)
+          next.limit = rawLimit
         }
-        return json({ sessionId, limit: limitOf(sessionId) ?? null, ...details })
+        changed = true
       }
-      if (rawLimit === null) {
+
+      if (body && Object.hasOwn(body, 'outputLimit')) {
+        const rawOutput = body.outputLimit
+        if (rawOutput === null) {
+          delete next.outputLimit
+        } else {
+          if (!Number.isInteger(rawOutput) || rawOutput <= 0) {
+            return json({ error: 'outputLimit must be a positive integer or null' }, 400)
+          }
+          next.outputLimit = rawOutput
+        }
+        changed = true
+      }
+
+      if (!changed) return json({ error: 'provide limit or outputLimit' }, 400)
+      if (next.limit === undefined && next.outputLimit === undefined) {
         await limits.delete(sessionId)
-        return respond()
-      }
-      if (!Number.isInteger(rawLimit) || rawLimit <= 0) {
-        return json({ error: 'limit must be a positive integer or null' }, 400)
-      }
-      // Refuse limits at or above the current model window: this control only lowers it.
-      // A brand-new session has no request header yet, so resolve the model from the
-      // Agent's current selection and the output control from its options instead.
-      const agent = agentOf(sessionId)
-      if (agent !== undefined) {
-        const resolved = resolveTarget(agent)
-        if (resolved !== undefined) {
-          const header = resolved.header
-          const info = await services.llm.resolveModelInfo(resolved.target.provider, resolved.target.model)
-          const modelWindow = info?.context?.contextWindow
-          if (Number.isInteger(modelWindow) && rawLimit >= modelWindow) {
-            return json({ error: `limit must be lower than the model window (${modelWindow})` }, 400)
-          }
-          const engine = engineFor(agent)
-          const policy = resolvePolicy(engine?.config ?? {}, resolved.target)
-          const reservedOutput = header?.config.maxTokens
-            ?? agent.options?.maxTokens
-            ?? info?.defaultMaxTokens
-            ?? 0
-          const effectiveWindow = Number.isInteger(modelWindow) ? Math.min(modelWindow, rawLimit) : rawLimit
-          const spec = computeThreshold(policy, effectiveWindow, reservedOutput)
-          const minimum = minimumFeasibleWindow(policy, reservedOutput, Number.isInteger(modelWindow) ? modelWindow : rawLimit)
-          const suggestion = minimum === undefined ? '' : ` (smallest workable limit: ${minimum})`
-          if (spec === undefined) {
-            return json({
-              error: `limit is too low: after ${reservedOutput} reserved output and ${policy.headroomTokens} headroom tokens it leaves no compaction pressure budget${suggestion}`,
-            }, 400)
-          }
-          if (spec.retainTokens >= spec.thresholdTokens) {
-            return json({
-              error: `limit is too low for the default retention policy: retained ${spec.retainTokens} must be below threshold ${spec.thresholdTokens}${suggestion}; choose a higher limit`,
-            }, 400)
-          }
+      } else {
+        // If a contextual limit is already stored, re-check it with the new
+        // output reservation: a larger output reservation can make it invalid.
+        if (next.limit !== undefined && Object.hasOwn(body, 'outputLimit')) {
+          const output = next.outputLimit ?? defaultOutputFor(sessionId)
+          const validation = await validateLimit(sessionId, next.limit, output)
+          if (validation !== undefined) return json({ error: validation }, 400)
         }
+        await limits.put(sessionId, next)
       }
-      await limits.put(sessionId, { limit: rawLimit })
-      return respond()
+      return respondFor(sessionId)
     },
   }), 'session-context-limit: HTTP route')
+
+  /** Build the API response for one session, including live policy details. */
+  async function respondFor(sessionId) {
+    const agent = agentOf(sessionId)
+    let details = {}
+    if (agent !== undefined) {
+      try {
+        details = await describe(agent)
+      } catch (error) {
+        ctx.logger.warn(`session-context-limit: describe failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    return json({
+      sessionId,
+      limit: limitOf(sessionId) ?? null,
+      outputLimit: outputLimitOf(sessionId) ?? null,
+      ...details,
+    })
+  }
+
+  /** Output reservation used when a session output override is not present. */
+  async function defaultOutputFor(sessionId) {
+    const agent = agentOf(sessionId)
+    if (agent === undefined) return undefined
+    const resolved = resolveTarget(agent)
+    if (resolved === undefined) return undefined
+    const info = await services.llm.resolveModelInfo(resolved.target.provider, resolved.target.model)
+    return effectiveOutputFor(resolved.target, resolved.header, info, agent.options)
+  }
+
+  /** Validate a context limit against the routed model and effective output. */
+  async function validateLimit(sessionId, rawLimit, explicitOutput) {
+    const agent = agentOf(sessionId)
+    if (agent === undefined) return undefined
+    const resolved = resolveTarget(agent)
+    if (resolved === undefined) return undefined
+    const { header, target } = resolved
+    const info = await services.llm.resolveModelInfo(target.provider, target.model)
+    const modelWindow = info?.context?.contextWindow
+    if (Number.isInteger(modelWindow) && rawLimit >= modelWindow) {
+      return `limit must be lower than the model window (${modelWindow})`
+    }
+    const engine = engineFor(agent)
+    const policy = resolvePolicy(engine?.config ?? {}, target)
+    const reservedOutput = explicitOutput
+      ?? outputLimitOf(sessionId)
+      ?? effectiveOutputFor(target, header, info, agent.options)
+      ?? 0
+    const effectiveWindow = Number.isInteger(modelWindow) ? Math.min(modelWindow, rawLimit) : rawLimit
+    const spec = computeThreshold(policy, effectiveWindow, reservedOutput)
+    const minimum = minimumFeasibleWindow(policy, reservedOutput, Number.isInteger(modelWindow) ? modelWindow : rawLimit)
+    const suggestion = minimum === undefined ? '' : ` (smallest workable limit: ${minimum})`
+    if (spec === undefined) {
+      return `limit is too low: after ${reservedOutput} reserved output and ${policy.headroomTokens} headroom tokens it leaves no compaction pressure budget${suggestion}`
+    }
+    if (spec.retainTokens >= spec.thresholdTokens) {
+      return `limit is too low for the default retention policy: retained ${spec.retainTokens} must be below threshold ${spec.thresholdTokens}${suggestion}; choose a higher limit`
+    }
+    return undefined
+  }
+
+
 }

@@ -19,6 +19,10 @@ window.__ModuleLoader__.load({
       { value: 600000, label: '600K', name: '600,000 tokens' },
       { value: 1000000, label: '1M', name: '1,000,000 tokens' },
     ]
+    const OUTPUT_PRESETS = [
+      { value: 128000, label: '128K', name: '128,000 tokens' },
+      { value: 256000, label: '256K', name: '256,000 tokens' },
+    ]
 
     async function readLimit(sessionId) {
       const response = await fetch(`${API}?sessionId=${encodeURIComponent(sessionId)}`, {
@@ -28,11 +32,11 @@ window.__ModuleLoader__.load({
       return response.json()
     }
 
-    async function writeLimit(sessionId, limit) {
+    async function writeLimit(sessionId, patch) {
       const response = await fetch(API, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ sessionId, limit }),
+        body: JSON.stringify({ sessionId, ...patch }),
       })
       const value = await response.json().catch(() => undefined)
       if (!response.ok) {
@@ -67,9 +71,18 @@ window.__ModuleLoader__.load({
       const [pending, setPending] = useState(false)
       const [message, setMessage] = useState('')
       const [customOpen, setCustomOpen] = useState(false)
+      const [outputValue, setOutputValue] = useState('')
+      const [currentOutput, setCurrentOutput] = useState(null)
+      const [outputDefault, setOutputDefault] = useState(null)
+      const [reservedOutput, setReservedOutput] = useState(null)
+      const [outputCustomOpen, setOutputCustomOpen] = useState(false)
 
       const applyInfo = useCallback((info) => {
         setCurrent(Number.isInteger(info.limit) ? info.limit : null)
+        setCurrentOutput(Number.isInteger(info.outputLimit) ? info.outputLimit : null)
+        setOutputDefault(Number.isInteger(info.defaultOutputLimit) ? info.defaultOutputLimit : null)
+        setReservedOutput(Number.isInteger(info.reservedOutput) ? info.reservedOutput : null)
+        setOutputValue(Number.isInteger(info.outputLimit) ? String(info.outputLimit) : '')
         setModelWindow(Number.isInteger(info.modelWindow) ? info.modelWindow : null)
         setEffectiveWindow(Number.isInteger(info.effectiveWindow) ? info.effectiveWindow : null)
         setThresholdTokens(Number.isInteger(info.thresholdTokens) ? info.thresholdTokens : null)
@@ -138,7 +151,7 @@ window.__ModuleLoader__.load({
         }
         setPending(true)
         setMessage('')
-        writeLimit(sessionId, limit).then((info) => {
+        writeLimit(sessionId, { limit }).then((info) => {
           applyInfo(info)
           setMessage(info.needsCompression === true
             ? '已保存所选上限；需先压缩，见下方提示'
@@ -155,7 +168,7 @@ window.__ModuleLoader__.load({
         const limit = preset.value
         setPending(true)
         setMessage('')
-        writeLimit(sessionId, limit === modelWindow ? null : limit).then((info) => {
+        writeLimit(sessionId, { limit: limit === modelWindow ? null : limit }).then((info) => {
           applyInfo(info)
           setMessage(limit === modelWindow
             ? '已恢复为模型默认窗口'
@@ -172,9 +185,58 @@ window.__ModuleLoader__.load({
         if (blocked) return
         setPending(true)
         setMessage('')
-        writeLimit(sessionId, null).then((info) => {
+        writeLimit(sessionId, { limit: null }).then((info) => {
           applyInfo(info)
           setMessage('已恢复为模型默认窗口')
+        }, (error) => {
+          reportFailure(error instanceof Error ? error.message : String(error))
+        }).finally(() => { setPending(false) })
+      }
+
+      const saveOutput = () => {
+        if (blocked) return
+        const text = outputValue.trim().replace(/[,_\s]/g, '')
+        if (text === '') {
+          reportFailure('请输入有效的输出上限（token 数）')
+          return
+        }
+        const outputLimit = Number(text)
+        if (!Number.isInteger(outputLimit) || outputLimit <= 0) {
+          reportFailure('输出上限必须是正整数')
+          return
+        }
+        setPending(true)
+        setMessage('')
+        writeLimit(sessionId, { outputLimit }).then((info) => {
+          applyInfo(info)
+          setMessage(`已设为输出上限 ${formatTokens(outputLimit)} tokens，下一轮请求起生效`)
+          setOutputCustomOpen(false)
+        }, (error) => {
+          reportFailure(error instanceof Error ? error.message : String(error))
+        }).finally(() => { setPending(false) })
+      }
+
+      const applyOutputPreset = (preset) => {
+        if (blocked) return
+        setPending(true)
+        setMessage('')
+        writeLimit(sessionId, { outputLimit: preset.value }).then((info) => {
+          applyInfo(info)
+          setMessage(`已设为输出上限 ${preset.name}，下一轮请求起生效`)
+          setOutputCustomOpen(false)
+        }, (error) => {
+          reportFailure(error instanceof Error ? error.message : String(error))
+        }).finally(() => { setPending(false) })
+      }
+
+      const clearOutput = () => {
+        if (blocked) return
+        setPending(true)
+        setMessage('')
+        writeLimit(sessionId, { outputLimit: null }).then((info) => {
+          applyInfo(info)
+          setMessage('已恢复为模型默认输出上限')
+          setOutputCustomOpen(false)
         }, (error) => {
           reportFailure(error instanceof Error ? error.message : String(error))
         }).finally(() => { setPending(false) })
@@ -261,6 +323,12 @@ window.__ModuleLoader__.load({
         }
         return null
       }
+
+      const selectedOutputValue = currentOutput ?? reservedOutput ?? outputDefault ?? null
+      const outputIsCustom = currentOutput !== null && !OUTPUT_PRESETS.some(p => p.value === currentOutput)
+      const outputCustomSelected = outputCustomOpen || outputIsCustom
+      const outputActivePreset = OUTPUT_PRESETS.findIndex(p => p.value === selectedOutputValue)
+      const outputIndicatorIndex = outputCustomSelected ? OUTPUT_PRESETS.length : outputActivePreset
 
       const activePresetIndex = PRESETS.findIndex(p => p.value === selectedPresetValue)
       const indicatorIndex = customSelected ? 3 : activePresetIndex
@@ -356,16 +424,103 @@ window.__ModuleLoader__.load({
           )
           : null,
 
+        h('div', { style: headingRowStyle },
+          h('span', { style: titleStyle }, '本次会话输出上限'),
+          currentOutput === null
+            ? null
+            : h('button', {
+              type: 'button', disabled: locked, style: resetButtonStyle,
+              title: '恢复为模型默认输出上限',
+              onClick: (event) => { event.stopPropagation(); clearOutput() },
+            }, '恢复默认'),
+        ),
+
+        h('div', {
+          role: 'group', 'aria-label': '本次会话输出上限预设',
+          style: { ...segmentStyle, position: 'relative', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' },
+        },
+          outputIndicatorIndex < 0
+            ? null
+            : h('div', {
+              'aria-hidden': true,
+              style: {
+                ...segmentIndicatorStyle,
+                display: 'block',
+                width: 'calc((100% - 10px) / 3)',
+                transform: `translateX(calc(${outputIndicatorIndex} * (100% + 2px)))`,
+                opacity: 1,
+              },
+            }),
+          OUTPUT_PRESETS.map(preset => h('button', {
+            key: preset.value, type: 'button', disabled: locked,
+            'aria-pressed': selectedOutputValue === preset.value,
+            title: preset.name,
+            style: {
+              ...segmentBase,
+              ...(selectedOutputValue === preset.value ? segmentActive : {}),
+            },
+            onClick: (event) => { event.stopPropagation(); applyOutputPreset(preset) },
+          }, preset.label)),
+          h('button', {
+            type: 'button', disabled: locked,
+            'aria-pressed': outputCustomSelected,
+            title: '自定义上限',
+            style: {
+              ...segmentBase, ...(outputCustomSelected ? segmentActive : {}),
+            },
+            onClick: (event) => {
+              event.stopPropagation()
+              setOutputCustomOpen(open => !open)
+            },
+          }, '自定义'),
+        ),
+
+        outputCustomOpen || outputIsCustom
+          ? h('div', { style: customRowStyle },
+            h('input', {
+              type: 'text', inputMode: 'numeric', value: outputValue, disabled: locked, readOnly: pending,
+              placeholder: outputDefault === null ? '输入 token 数' : `默认 ${formatTokens(outputDefault)}`,
+              'aria-label': '本次会话输出上限（tokens）',
+              style: inputStyle,
+              onChange: event => setOutputValue(event.target.value),
+              onKeyDown: (event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  saveOutput()
+                }
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  dismiss()
+                }
+              },
+            }),
+            h('button', {
+              type: 'button', disabled: locked, style: applyButtonStyle,
+              onClick: (event) => { event.stopPropagation(); saveOutput() },
+            }, '应用'),
+          )
+          : null,
+
         h('div', { style: infoStyle },
           h('span', {
             title: thresholdTokens === null ? undefined : '按默认压缩公式计算的触发阈值',
             style: { whiteSpace: 'nowrap' },
           }, thresholdTokens === null
-            ? (modelWindow === null ? '仅影响当前会话' : `模型默认 ${formatTokens(modelWindow)}`)
+            ? (modelWindow === null ? '仅影响当前会话' : `上下文 ${formatTokens(modelWindow)}`)
             : `阈值 ${formatTokens(thresholdTokens)}`),
           totalTokens === null
             ? null
             : h('span', { style: { whiteSpace: 'nowrap' } }, `当前 ${compactTokens(totalTokens)}`),
+        ),
+
+        h('div', { style: infoStyle },
+          h('span', {
+            title: '本次请求实际携带的输出预留（max_tokens）',
+            style: { whiteSpace: 'nowrap' },
+          }, `输出 ${compactTokens(selectedOutputValue)}`),
+          outputDefault === null
+            ? null
+            : h('span', { style: { whiteSpace: 'nowrap' } }, `默认为 ${compactTokens(outputDefault)}`),
         ),
 
         limitInvalid
@@ -410,7 +565,7 @@ window.__ModuleLoader__.load({
           ),
 
         h('div', { style: messageStyle },
-          '仅影响当前会话，持久保存；自动压缩沿用默认阈值公式。'),
+          '两项均仅影响当前会话并持久保存；输出上限从下一轮请求起生效，自动压缩仍沿用默认阈值公式。'),
       )
     }
 
