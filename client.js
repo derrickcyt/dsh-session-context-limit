@@ -82,8 +82,9 @@ window.__ModuleLoader__.load({
         return () => { alive = false }
       }, [sessionId, applyInfo])
 
-      const disabled = pending || locked
+      const blocked = pending || locked
       const save = () => {
+        if (blocked) return
         const text = value.trim().replace(/[,_\s]/g, '')
         if (text === '') {
           reportFailure('请输入有效的上下文上限（token 数）')
@@ -106,7 +107,7 @@ window.__ModuleLoader__.load({
       }
 
       const applyPreset = (preset) => {
-        if (disabled) return
+        if (blocked) return
         // 1M equals the model window and therefore clears the override.
         const limit = preset.value
         setPending(true)
@@ -121,6 +122,7 @@ window.__ModuleLoader__.load({
       }
 
       const clear = () => {
+        if (blocked) return
         setPending(true)
         setMessage('')
         writeLimit(sessionId, null).then((info) => {
@@ -141,7 +143,7 @@ window.__ModuleLoader__.load({
       const resetButtonStyle = {
         padding: 0, border: 'none', background: 'transparent',
         color: 'var(--dsw-alias-label-tertiary)', fontSize: 11, lineHeight: '16px',
-        cursor: disabled || current === null ? 'default' : 'pointer',
+        cursor: blocked || current === null ? 'default' : 'pointer',
         opacity: current === null ? 0.45 : 1,
       }
       const captionStyle = { color: 'var(--dsw-alias-label-tertiary)', fontSize: 11, lineHeight: '16px' }
@@ -152,15 +154,22 @@ window.__ModuleLoader__.load({
         border: '1px solid var(--dsw-alias-border-l2, transparent)',
       }
       const segmentBase = {
+        position: 'relative', zIndex: 1,
         height: 28, padding: 0, border: 'none', borderRadius: 'var(--dsw-radius-sm, 4px)',
         background: 'transparent', color: 'var(--dsw-alias-label-secondary)',
-        font: 'inherit', fontSize: 12, lineHeight: '20px', cursor: disabled ? 'default' : 'pointer',
-        whiteSpace: 'nowrap', outline: 'none', transition: 'background-color 120ms ease, color 120ms ease',
+        font: 'inherit', fontSize: 12, lineHeight: '20px', cursor: blocked ? 'default' : 'pointer',
+        whiteSpace: 'nowrap', outline: 'none', transition: 'color 160ms ease, font-weight 160ms ease',
       }
       const segmentActive = {
-        background: 'var(--dsw-alias-bg-layer-2, var(--dsw-alias-interactive-bg-hover, transparent))',
         color: 'var(--dsw-alias-label-primary)', fontWeight: 600,
+      }
+      const segmentIndicatorStyle = {
+        position: 'absolute', top: 2, bottom: 2, left: 2, zIndex: 0,
+        width: 'calc((100% - 10px) / 4)', pointerEvents: 'none',
+        borderRadius: 'var(--dsw-radius-sm, 4px)',
+        background: 'var(--dsw-alias-bg-layer-2, var(--dsw-alias-interactive-bg-hover, transparent))',
         boxShadow: '0 1px 2px color-mix(in srgb, var(--dsw-alias-border-l2, #000) 35%, transparent)',
+        transition: 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease',
       }
       const customRowStyle = { display: 'flex', alignItems: 'center', gap: 6 }
       const inputStyle = {
@@ -176,7 +185,7 @@ window.__ModuleLoader__.load({
         background: 'var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary, #4d6bfe))',
         color: 'var(--dsw-alias-label-primary-foreground, #fff)',
         font: 'inherit', fontSize: 12, lineHeight: '20px', fontWeight: 500,
-        cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.6 : 1,
+        cursor: blocked ? 'default' : 'pointer', opacity: blocked ? 0.6 : 1,
         whiteSpace: 'nowrap',
       }
       const infoStyle = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, ...captionStyle }
@@ -195,6 +204,7 @@ window.__ModuleLoader__.load({
 
       const selectedPresetValue = current ?? (modelWindow ?? null)
       const isCustomValue = current !== null && !PRESETS.some(p => p.value === current)
+      const customSelected = customOpen || isCustomValue
 
       const presetUnavailable = (preset) => {
         if (modelWindow === null) return null
@@ -205,10 +215,16 @@ window.__ModuleLoader__.load({
         return null
       }
 
+      const activePresetIndex = PRESETS.findIndex(p => p.value === selectedPresetValue)
+      const indicatorIndex = customSelected ? 3 : activePresetIndex
+      const indicatorMuted = customSelected
+        ? limitInvalid
+        : indicatorIndex >= 0 && presetUnavailable(PRESETS[indicatorIndex]) !== null
+
       const presetButton = (preset) => {
         const active = selectedPresetValue === preset.value
         const unavailable = presetUnavailable(preset)
-        const presetDisabled = disabled || unavailable !== null
+        const presetDisabled = locked || unavailable !== null
         return h('button', {
           key: preset.value, type: 'button', disabled: presetDisabled,
           'aria-pressed': active,
@@ -224,15 +240,13 @@ window.__ModuleLoader__.load({
 
       return h('div', {
         style: rootStyle,
-        onClick: event => event.stopPropagation(),
-        onMouseDown: event => event.stopPropagation(),
       },
         h('div', { style: headingRowStyle },
           h('span', { style: titleStyle }, '本次会话上下文上限'),
           current === null
             ? null
             : h('button', {
-              type: 'button', disabled, style: resetButtonStyle,
+              type: 'button', disabled: locked, style: resetButtonStyle,
               title: '恢复为模型默认上下文窗口',
               onClick: (event) => { event.stopPropagation(); clear() },
             }, '恢复默认'),
@@ -240,15 +254,26 @@ window.__ModuleLoader__.load({
 
         h('div', {
           role: 'group', 'aria-label': '本次会话上下文上限预设',
-          style: segmentStyle,
+          style: { ...segmentStyle, position: 'relative' },
         },
+          indicatorIndex < 0
+            ? null
+            : h('div', {
+              'aria-hidden': true,
+              style: {
+                ...segmentIndicatorStyle,
+                display: 'block',
+                transform: `translateX(calc(${indicatorIndex} * (100% + 2px)))`,
+                opacity: indicatorMuted ? 0.35 : 1,
+              },
+            }),
           PRESETS.map(presetButton),
           h('button', {
-            type: 'button', disabled,
-            'aria-pressed': customOpen || isCustomValue,
+            type: 'button', disabled: locked,
+            'aria-pressed': customSelected,
             title: '自定义上限',
             style: {
-              ...segmentBase, ...((customOpen || isCustomValue) ? segmentActive : {}),
+              ...segmentBase, ...(customSelected ? segmentActive : {}),
             },
             onClick: (event) => {
               event.stopPropagation()
@@ -260,7 +285,7 @@ window.__ModuleLoader__.load({
         customOpen || isCustomValue
           ? h('div', { style: customRowStyle },
             h('input', {
-              type: 'text', inputMode: 'numeric', value, disabled,
+              type: 'text', inputMode: 'numeric', value, disabled: locked, readOnly: pending,
               placeholder: minimumLimit === null ? '输入 token 数' : `≥ ${formatTokens(minimumLimit)}`,
               'aria-label': '本次会话上下文上限（tokens）',
               'aria-invalid': limitInvalid,
@@ -278,7 +303,7 @@ window.__ModuleLoader__.load({
               },
             }),
             h('button', {
-              type: 'button', disabled, style: applyButtonStyle,
+              type: 'button', disabled: locked, style: applyButtonStyle,
               onClick: (event) => { event.stopPropagation(); save() },
             }, '应用'),
           )
