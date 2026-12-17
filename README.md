@@ -38,7 +38,7 @@ dsh plugin --profile web add dsh-session-context-limit
 Or install from this repository after cloning:
 
 ```sh
-dsh plugin --profile web add github:BradleyChen/dsh-session-context-limit
+dsh plugin --profile web add github:derrickcyt/dsh-session-context-limit
 ```
 
 Restart `dsh web` after installing if the plugin list requires it.

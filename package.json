@@ -5,16 +5,16 @@
   "type": "module",
   "license": "MIT",
   "author": {
-    "name": "Bradley Chen",
-    "url": "https://github.com/BradleyChen"
+    "name": "derrickcyt",
+    "url": "https://github.com/derrickcyt"
   },
-  "homepage": "https://github.com/BradleyChen/dsh-session-context-limit#readme",
+  "homepage": "https://github.com/derrickcyt/dsh-session-context-limit#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/BradleyChen/dsh-session-context-limit.git"
+    "url": "https://github.com/derrickcyt/dsh-session-context-limit.git"
   },
   "bugs": {
-    "url": "https://github.com/BradleyChen/dsh-session-context-limit/issues"
+    "url": "https://github.com/derrickcyt/dsh-session-context-limit/issues"
   },
   "keywords": [
     "dsh",
