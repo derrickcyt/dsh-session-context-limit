@@ -87,6 +87,7 @@ the default compaction formula.
 ## Compatibility
 
 - DSH `>= 0.2.2-rc.5`
+- `v1.2.1` declares the host plugin's required services (`storageDomain`, `connection`, `llm`, `agents`, `tokenMeter`) so DSH waits for them before activating the HTTP settings route.
 - Web surface only (`dsh.bundle.patch` + client module)
 
 ## License

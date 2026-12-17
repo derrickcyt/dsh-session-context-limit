@@ -166,6 +166,9 @@ function selectCompactableRange(session, measurement, retainTokens) {
   return { start: surfaceNodes[firstIdx], end: surfaceNodes[keepFromIdx - 1] }
 }
 
+/** Services required by the host plugin before it may touch session controls. */
+export const inject = ['storageDomain', 'connection', 'llm', 'agents', 'tokenMeter']
+
 /**
  * Host plugin entry.
  * @param ctx Host context.
