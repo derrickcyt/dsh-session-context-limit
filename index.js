@@ -312,7 +312,13 @@ export async function apply(ctx) {
     let measurement = services.tokenMeter.measure(session, header)
     if (measurement.totalTokens < spec.thresholdTokens) return
 
-    const pruner = agent.ctx?.get?.('toolResultPruner')
+    let pruner
+    try {
+      pruner = services.agentPresets?.serviceFor?.(agent, 'toolResultPruner')
+    } catch {
+      // fall through to agent-scoped lookup
+    }
+    if (pruner === undefined) pruner = agent.ctx?.get?.('toolResultPruner')
     if (pruner?.pruneSession !== undefined) {
       pruner.pruneSession(session)
       measurement = services.tokenMeter.measure(session, header)
