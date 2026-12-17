@@ -8,7 +8,8 @@ session limit.
 ## Features
 
 - Adds a “本次会话上下文上限 / Session context limit” row to the model/reasoning
-  menu of the Web composer.
+  menu of the Web composer, with 300K / 600K / 1M presets and a custom token
+  input. Presets the active model cannot use are disabled with the reason.
 - Per-session and persistent: the limit is stored outside the session log and
   survives restarts; other sessions keep the model's default window.
 - Keeps the shipped compaction threshold formula:

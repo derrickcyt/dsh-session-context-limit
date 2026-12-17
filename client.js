@@ -1,7 +1,8 @@
 /**
  * Client half: one "effective context limit for this session" row in the
- * model/reasoning menu. Saving writes the per-session limit through the
- * Host plugin's authenticated HTTP route; clearing restores the model window.
+ * model/reasoning menu. Offering 300k / 600k / 1M / custom choices; saving
+ * writes the per-session limit through the Host plugin's authenticated HTTP
+ * route and clearing restores the model window.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-session-context-limit',
@@ -11,6 +12,11 @@ window.__ModuleLoader__.load({
     const { useState, useEffect, useCallback } = React
 
     const API = 'api/session-context-limit'
+    const PRESETS = [
+      { value: 300000, label: '300K', name: '300,000 tokens' },
+      { value: 600000, label: '600K', name: '600,000 tokens' },
+      { value: 1000000, label: '1M', name: '1,000,000 tokens' },
+    ]
 
     async function readLimit(sessionId) {
       const response = await fetch(`${API}?sessionId=${encodeURIComponent(sessionId)}`, {
@@ -33,6 +39,14 @@ window.__ModuleLoader__.load({
       return value
     }
 
+    const formatTokens = (value) => Number.isInteger(value) ? value.toLocaleString() : ''
+    const compactTokens = (value) => {
+      if (!Number.isInteger(value)) return ''
+      if (value >= 1000000 && value % 1000000 === 0) return `${value / 1000000}M`
+      if (value >= 1000 && value % 1000 === 0) return `${value / 1000}K`
+      return value.toLocaleString()
+    }
+
     function SessionContextLimit(props) {
       const { sessionId, locked, reportFailure, dismiss } = props
       const [value, setValue] = useState('')
@@ -45,6 +59,7 @@ window.__ModuleLoader__.load({
       const [totalTokens, setTotalTokens] = useState(null)
       const [pending, setPending] = useState(false)
       const [message, setMessage] = useState('')
+      const [customOpen, setCustomOpen] = useState(false)
 
       const applyInfo = useCallback((info) => {
         setCurrent(Number.isInteger(info.limit) ? info.limit : null)
@@ -67,6 +82,7 @@ window.__ModuleLoader__.load({
         return () => { alive = false }
       }, [sessionId, applyInfo])
 
+      const disabled = pending || locked
       const save = () => {
         const text = value.trim().replace(/[,_\s]/g, '')
         if (text === '') {
@@ -83,6 +99,22 @@ window.__ModuleLoader__.load({
         writeLimit(sessionId, limit).then((info) => {
           applyInfo(info)
           setMessage('已保存，本轮下一次请求前生效')
+          setCustomOpen(false)
+        }, (error) => {
+          reportFailure(error instanceof Error ? error.message : String(error))
+        }).finally(() => { setPending(false) })
+      }
+
+      const applyPreset = (preset) => {
+        if (disabled) return
+        // 1M equals the model window and therefore clears the override.
+        const limit = preset.value
+        setPending(true)
+        setMessage('')
+        writeLimit(sessionId, limit === modelWindow ? null : limit).then((info) => {
+          applyInfo(info)
+          setMessage(limit === modelWindow ? '已恢复为模型默认窗口' : `已设为 ${preset.name}，本轮下一次请求前生效`)
+          setCustomOpen(false)
         }, (error) => {
           reportFailure(error instanceof Error ? error.message : String(error))
         }).finally(() => { setPending(false) })
@@ -99,46 +131,140 @@ window.__ModuleLoader__.load({
         }).finally(() => { setPending(false) })
       }
 
-      const rowStyle = {
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        gap: 8, minHeight: 34, padding: '0 8px', borderRadius: 'var(--dsw-radius-md)',
-        color: 'var(--dsw-alias-label-primary)', fontSize: 13, lineHeight: '20px',
+      const rootStyle = {
+        padding: '6px 8px 8px', display: 'flex', flexDirection: 'column',
+        gap: 8, minWidth: 264, boxSizing: 'border-box',
+        color: 'var(--dsw-alias-label-primary)',
       }
-      const captionStyle = { color: 'var(--dsw-alias-label-caption)', fontSize: 11, lineHeight: '16px' }
+      const headingRowStyle = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }
+      const titleStyle = { fontSize: 13, lineHeight: '20px', fontWeight: 500 }
+      const resetButtonStyle = {
+        padding: 0, border: 'none', background: 'transparent',
+        color: 'var(--dsw-alias-label-tertiary)', fontSize: 11, lineHeight: '16px',
+        cursor: disabled || current === null ? 'default' : 'pointer',
+        opacity: current === null ? 0.45 : 1,
+      }
+      const captionStyle = { color: 'var(--dsw-alias-label-tertiary)', fontSize: 11, lineHeight: '16px' }
+      const segmentStyle = {
+        display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 2,
+        padding: 2, borderRadius: 'var(--dsw-radius-md)',
+        background: 'var(--dsw-alias-bg-module-platform, var(--dsw-alias-bg-subtle, transparent))',
+        border: '1px solid var(--dsw-alias-border-l2, transparent)',
+      }
+      const segmentBase = {
+        height: 28, padding: 0, border: 'none', borderRadius: 'var(--dsw-radius-sm, 4px)',
+        background: 'transparent', color: 'var(--dsw-alias-label-secondary)',
+        font: 'inherit', fontSize: 12, lineHeight: '20px', cursor: disabled ? 'default' : 'pointer',
+        whiteSpace: 'nowrap', outline: 'none', transition: 'background-color 120ms ease, color 120ms ease',
+      }
+      const segmentActive = {
+        background: 'var(--dsw-alias-bg-layer-2, var(--dsw-alias-interactive-bg-hover, transparent))',
+        color: 'var(--dsw-alias-label-primary)', fontWeight: 600,
+        boxShadow: '0 1px 2px color-mix(in srgb, var(--dsw-alias-border-l2, #000) 35%, transparent)',
+      }
+      const customRowStyle = { display: 'flex', alignItems: 'center', gap: 6 }
       const inputStyle = {
-        width: 96, minWidth: 0, padding: '3px 6px', font: 'inherit', fontSize: 12,
-        color: 'var(--dsw-alias-label-primary)',
-        background: 'var(--dsw-alias-bg-input, transparent)',
-        border: '1px solid var(--dsw-alias-border-default, currentColor)',
-        borderRadius: 'var(--dsw-radius-sm, 4px)', boxSizing: 'border-box',
+        flex: '1 1 auto', minWidth: 0, height: 28, padding: '0 8px', boxSizing: 'border-box',
+        font: 'inherit', fontSize: 12, color: 'var(--dsw-alias-label-primary)',
+        background: 'var(--dsw-alias-bg-layer-1, transparent)',
+        border: '1px solid var(--dsw-alias-border-l2, currentColor)',
+        borderRadius: 'var(--dsw-radius-sm, 4px)', outline: 'none',
       }
-      const disabledStyle = (disabled) => disabled ? 'default' : 'pointer'
-      const buttonStyle = {
-        padding: '3px 8px', font: 'inherit', fontSize: 12, cursor: disabledStyle(pending || locked),
-        color: 'var(--dsw-alias-label-primary)',
-        background: 'var(--dsw-alias-bg-subtle, transparent)',
-        border: '1px solid var(--dsw-alias-border-default, currentColor)',
+      const applyButtonStyle = {
+        flex: '0 0 auto', height: 28, padding: '0 10px', border: 'none',
         borderRadius: 'var(--dsw-radius-sm, 4px)',
+        background: 'var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary, #4d6bfe))',
+        color: 'var(--dsw-alias-label-primary-foreground, #fff)',
+        font: 'inherit', fontSize: 12, lineHeight: '20px', fontWeight: 500,
+        cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.6 : 1,
         whiteSpace: 'nowrap',
       }
+      const infoStyle = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, ...captionStyle }
+      const hintStyle = {
+        padding: '5px 7px', borderRadius: 'var(--dsw-radius-sm, 4px)',
+        background: 'var(--dsw-alias-bg-module-platform, var(--dsw-alias-bg-subtle, transparent))',
+        color: 'var(--dsw-alias-label-tertiary)', fontSize: 11, lineHeight: '16px',
+      }
+      const warningStyle = {
+        display: 'flex', alignItems: 'flex-start', gap: 6, padding: '6px 7px',
+        borderRadius: 'var(--dsw-radius-md)', fontSize: 11, lineHeight: '16px',
+        background: 'var(--dsw-alias-interactive-bg-hover-danger, var(--dsw-alias-bg-subtle, transparent))',
+        color: 'var(--dsw-alias-state-error-primary, #d9534f)',
+      }
+      const messageStyle = { ...captionStyle, paddingLeft: 2 }
 
-      return h('div', { style: { padding: '2px 0' } },
-        h('div', { style: rowStyle },
-          h('span', { style: { display: 'inline-flex', flexDirection: 'column', minWidth: 0 } },
-            h('span', null, '本次会话上下文上限'),
-            h('span', { style: captionStyle },
-              (modelWindow === null ? '仅影响当前会话；留空恢复默认' : `模型默认 ${modelWindow.toLocaleString()} tokens`)
-                + (effectiveWindow === null || effectiveWindow === modelWindow ? '' : ` · 生效 ${effectiveWindow.toLocaleString()}`)
-                + (thresholdTokens === null ? '' : ` · 触发阈值 ${thresholdTokens.toLocaleString()}`)
-                + (totalTokens === null ? '' : ` · 当前约 ${totalTokens.toLocaleString()}`)),
-          ),
-          h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, flex: '0 0 auto' } },
+      const selectedPresetValue = current ?? (modelWindow ?? null)
+      const isCustomValue = current !== null && !PRESETS.some(p => p.value === current)
+
+      const presetUnavailable = (preset) => {
+        if (modelWindow === null) return null
+        if (preset.value > modelWindow) return '高于当前模型窗口'
+        if (preset.value < modelWindow && minimumLimit !== null && preset.value < minimumLimit) {
+          return `低于当前模型最小可用上限 ${formatTokens(minimumLimit)}`
+        }
+        return null
+      }
+
+      const presetButton = (preset) => {
+        const active = selectedPresetValue === preset.value
+        const unavailable = presetUnavailable(preset)
+        const presetDisabled = disabled || unavailable !== null
+        return h('button', {
+          key: preset.value, type: 'button', disabled: presetDisabled,
+          'aria-pressed': active,
+          title: unavailable === null ? preset.name : `${preset.name}：${unavailable}`,
+          style: {
+            ...segmentBase, ...(active && unavailable === null ? segmentActive : {}),
+            cursor: presetDisabled ? 'default' : 'pointer',
+            opacity: unavailable === null ? 1 : 0.4,
+          },
+          onClick: (event) => { event.stopPropagation(); applyPreset(preset) },
+        }, preset.label)
+      }
+
+      return h('div', {
+        style: rootStyle,
+        onClick: event => event.stopPropagation(),
+        onMouseDown: event => event.stopPropagation(),
+      },
+        h('div', { style: headingRowStyle },
+          h('span', { style: titleStyle }, '本次会话上下文上限'),
+          current === null
+            ? null
+            : h('button', {
+              type: 'button', disabled, style: resetButtonStyle,
+              title: '恢复为模型默认上下文窗口',
+              onClick: (event) => { event.stopPropagation(); clear() },
+            }, '恢复默认'),
+        ),
+
+        h('div', {
+          role: 'group', 'aria-label': '本次会话上下文上限预设',
+          style: segmentStyle,
+        },
+          PRESETS.map(presetButton),
+          h('button', {
+            type: 'button', disabled,
+            'aria-pressed': customOpen || isCustomValue,
+            title: '自定义上限',
+            style: {
+              ...segmentBase, ...((customOpen || isCustomValue) ? segmentActive : {}),
+            },
+            onClick: (event) => {
+              event.stopPropagation()
+              setCustomOpen(open => !open)
+            },
+          }, '自定义'),
+        ),
+
+        customOpen || isCustomValue
+          ? h('div', { style: customRowStyle },
             h('input', {
-              type: 'text', inputMode: 'numeric', value, disabled: pending || locked,
-              placeholder: modelWindow === null ? 'tokens' : String(modelWindow),
+              type: 'text', inputMode: 'numeric', value, disabled,
+              placeholder: minimumLimit === null ? '输入 token 数' : `≥ ${formatTokens(minimumLimit)}`,
               'aria-label': '本次会话上下文上限（tokens）',
+              'aria-invalid': limitInvalid,
               style: inputStyle,
-              onClick: event => event.stopPropagation(),
               onChange: event => setValue(event.target.value),
               onKeyDown: (event) => {
                 if (event.key === 'Enter') {
@@ -152,25 +278,39 @@ window.__ModuleLoader__.load({
               },
             }),
             h('button', {
-              type: 'button', disabled: pending || locked, style: buttonStyle,
-              onClick: event => { event.stopPropagation(); save() },
+              type: 'button', disabled, style: applyButtonStyle,
+              onClick: (event) => { event.stopPropagation(); save() },
             }, '应用'),
-            current === null
-              ? null
-              : h('button', {
-                type: 'button', disabled: pending || locked, style: buttonStyle,
-                title: '恢复为模型默认上下文窗口',
-                onClick: event => { event.stopPropagation(); clear() },
-              }, '恢复'),
-          ),
-        ),
-        limitInvalid
-          ? h('div', { role: 'alert', style: { padding: '0 8px 4px 8px', ...captionStyle, color: 'var(--dsw-alias-state-danger-primary, #d9534f)' } },
-            '已保存的上限对当前模型不可用：按默认公式无法形成压缩触发阈值，当前仍按 '
-            + (effectiveWindow === null ? '模型默认窗口' : `${effectiveWindow.toLocaleString()} tokens`)
-            + ' 运行' + (minimumLimit === null ? '。' : `；请填写不小于 ${minimumLimit.toLocaleString()} tokens 的值。`))
+          )
           : null,
-        message === '' ? null : h('div', { style: { padding: '0 8px 4px 8px', ...captionStyle } }, message),
+
+        h('div', { style: infoStyle },
+          h('span', {
+            title: thresholdTokens === null ? undefined : '按默认压缩公式计算的触发阈值',
+            style: { whiteSpace: 'nowrap' },
+          }, thresholdTokens === null
+            ? (modelWindow === null ? '仅影响当前会话' : `模型默认 ${formatTokens(modelWindow)}`)
+            : `阈值 ${formatTokens(thresholdTokens)}`),
+          totalTokens === null
+            ? null
+            : h('span', { style: { whiteSpace: 'nowrap' } }, `当前 ${compactTokens(totalTokens)}`),
+        ),
+
+        limitInvalid
+          ? h('div', { role: 'alert', style: warningStyle },
+            h('span', null,
+              '此上限暂不可用，仍按模型默认窗口运行'
+              + (minimumLimit === null ? '' : `；最小可用值 ${formatTokens(minimumLimit)}`)))
+          : null,
+
+        message === ''
+          ? null
+          : h('div', { style: { ...hintStyle, display: 'flex', alignItems: 'center', gap: 6 } },
+            h('span', { style: { flex: '1 1 auto' } }, message),
+          ),
+
+        h('div', { style: messageStyle },
+          '仅影响当前会话，持久保存；自动压缩沿用默认阈值公式。'),
       )
     }
 
