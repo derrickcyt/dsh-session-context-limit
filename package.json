@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-context-limit",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Per-session context and output limits for the DSH Web model menu, with optional per-model capability defaults.",
   "type": "module",
   "license": "MIT",

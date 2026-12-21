@@ -247,12 +247,14 @@ window.__ModuleLoader__.load({
       }
 
       const rootStyle = {
+        // The host settings menu is 240px wide (with 4px menu padding); stay
+        // within it and allow text to wrap instead of forcing horizontal scroll.
         padding: '6px 8px 8px', display: 'flex', flexDirection: 'column',
-        gap: 8, minWidth: 264, boxSizing: 'border-box',
-        color: 'var(--dsw-alias-label-primary)',
+        gap: 8, width: '100%', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box',
+        overflowX: 'hidden', color: 'var(--dsw-alias-label-primary)',
       }
-      const headingRowStyle = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }
-      const titleStyle = { fontSize: 13, lineHeight: '20px', fontWeight: 500 }
+      const headingRowStyle = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minWidth: 0 }
+      const titleStyle = { fontSize: 13, lineHeight: '20px', fontWeight: 500, whiteSpace: 'nowrap' }
       const resetButtonStyle = {
         padding: 0, border: 'none', background: 'transparent',
         color: 'var(--dsw-alias-label-tertiary)', fontSize: 11, lineHeight: '16px',
@@ -262,6 +264,7 @@ window.__ModuleLoader__.load({
       const captionStyle = { color: 'var(--dsw-alias-label-tertiary)', fontSize: 11, lineHeight: '16px' }
       const segmentStyle = {
         display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 2,
+        width: '100%', minWidth: 0, boxSizing: 'border-box',
         padding: 2, borderRadius: 'var(--dsw-radius-md)',
         background: 'var(--dsw-alias-bg-module-platform, var(--dsw-alias-bg-subtle, transparent))',
         border: '1px solid var(--dsw-alias-border-l2, transparent)',
@@ -270,8 +273,9 @@ window.__ModuleLoader__.load({
         position: 'relative', zIndex: 1,
         height: 28, padding: 0, border: 'none', borderRadius: 'var(--dsw-radius-sm, 4px)',
         background: 'transparent', color: 'var(--dsw-alias-label-secondary)',
-        font: 'inherit', fontSize: 12, lineHeight: '20px', cursor: blocked ? 'default' : 'pointer',
+        font: 'inherit', fontSize: 11, lineHeight: '20px', cursor: blocked ? 'default' : 'pointer',
         whiteSpace: 'nowrap', outline: 'none', transition: 'color 160ms ease, font-weight 160ms ease',
+        minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis',
       }
       const segmentActive = {
         color: 'var(--dsw-alias-label-primary)', fontWeight: 600,
@@ -284,7 +288,7 @@ window.__ModuleLoader__.load({
         boxShadow: '0 1px 2px color-mix(in srgb, var(--dsw-alias-border-l2, #000) 35%, transparent)',
         transition: 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease',
       }
-      const customRowStyle = { display: 'flex', alignItems: 'center', gap: 6 }
+      const customRowStyle = { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }
       const inputStyle = {
         flex: '1 1 auto', minWidth: 0, height: 28, padding: '0 8px', boxSizing: 'border-box',
         font: 'inherit', fontSize: 12, color: 'var(--dsw-alias-label-primary)',
@@ -301,14 +305,17 @@ window.__ModuleLoader__.load({
         cursor: blocked ? 'default' : 'pointer', opacity: blocked ? 0.6 : 1,
         whiteSpace: 'nowrap',
       }
-      const infoStyle = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, ...captionStyle }
+      const infoStyle = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minWidth: 0, ...captionStyle }
+      const infoItemStyle = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
       const hintStyle = {
         padding: '5px 7px', borderRadius: 'var(--dsw-radius-sm, 4px)',
+        minWidth: 0, overflowWrap: 'anywhere',
         background: 'var(--dsw-alias-bg-module-platform, var(--dsw-alias-bg-subtle, transparent))',
         color: 'var(--dsw-alias-label-tertiary)', fontSize: 11, lineHeight: '16px',
       }
       const warningStyle = {
         display: 'flex', alignItems: 'flex-start', gap: 6, padding: '6px 7px',
+        minWidth: 0, overflowWrap: 'anywhere',
         borderRadius: 'var(--dsw-radius-md)', fontSize: 11, lineHeight: '16px',
         background: 'var(--dsw-alias-interactive-bg-hover-danger, var(--dsw-alias-bg-subtle, transparent))',
         color: 'var(--dsw-alias-state-error-primary, #d9534f)',
@@ -508,23 +515,23 @@ window.__ModuleLoader__.load({
         h('div', { style: infoStyle },
           h('span', {
             title: thresholdTokens === null ? undefined : '按默认压缩公式计算的触发阈值',
-            style: { whiteSpace: 'nowrap' },
+            style: infoItemStyle,
           }, thresholdTokens === null
             ? (modelWindow === null ? '仅影响当前会话' : `上下文 ${formatTokens(modelWindow)}`)
             : `阈值 ${formatTokens(thresholdTokens)}`),
           totalTokens === null
             ? null
-            : h('span', { style: { whiteSpace: 'nowrap' } }, `当前 ${compactTokens(totalTokens)}`),
+            : h('span', { style: infoItemStyle }, `当前 ${compactTokens(totalTokens)}`),
         ),
 
         h('div', { style: infoStyle },
           h('span', {
             title: '本次请求实际携带的输出预留（max_tokens）',
-            style: { whiteSpace: 'nowrap' },
+            style: infoItemStyle,
           }, `输出 ${compactTokens(selectedOutputValue)}`),
           outputDefault === null
             ? null
-            : h('span', { style: { whiteSpace: 'nowrap' } }, `默认为 ${compactTokens(outputDefault)}`),
+            : h('span', { style: infoItemStyle }, `默认为 ${compactTokens(outputDefault)}`),
         ),
 
         limitInvalid
@@ -569,7 +576,8 @@ window.__ModuleLoader__.load({
           ),
 
         h('div', { style: messageStyle },
-          '两项均仅影响当前会话并持久保存；输出上限从下一轮请求起生效，自动压缩仍沿用默认阈值公式。'),
+          h('span', null,
+            '两项均仅影响当前会话并持久保存；输出上限从下一轮请求起生效，自动压缩仍沿用默认阈值公式。')),
       )
     }
 

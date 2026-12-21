@@ -124,6 +124,7 @@ the default compaction formula.
 - DSH `>= 0.2.2-rc.5`
 - `v1.2.1` declares the host plugin's required services (`storageDomain`, `connection`, `llm`, `agents`, `tokenMeter`) so DSH waits for them before activating the HTTP settings route.
 - `v1.2.2` separates a model's native capability (`contextWindow`) from the configured default session limit (`defaultContextLimit`). The bundled 600K default no longer hides the model's native 1M window, so the 1M preset is selectable again.
+- `v1.2.3` fits the plugin controls inside the host's 240px model detail/menu surface so no content is clipped horizontally.
 - Web surface only (`dsh.bundle.patch` + client module)
 
 ## License
